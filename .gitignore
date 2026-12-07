@@ -1,0 +1,6 @@
+.build/
+.build-direct/
+.change-backup/
+build/
+dist/
+.DS_Store
