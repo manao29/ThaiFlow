@@ -1023,8 +1023,8 @@ struct SettingsView: View {
     // MARK: - Tab 5: About
 
     private var aboutSection: some View {
-        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.1"
-        let buildVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "12"
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.2"
+        let buildVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "13"
 
         return VStack(alignment: .leading, spacing: 20) {
             ZStack {

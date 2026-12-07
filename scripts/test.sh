@@ -27,5 +27,5 @@ swiftc -swift-version 5 Sources/ThaiFlow/TextCorrection.swift .build-direct/corr
 .build-direct/correction-tests/run
 mkdir -p .build-direct/keyboard-tests
 cp scripts/test-keyboard.swift .build-direct/keyboard-tests/main.swift
-swiftc -swift-version 5 Sources/ThaiFlow/ThaiKeyboard.swift Sources/ThaiFlow/ThaiPredictor.swift .build-direct/keyboard-tests/main.swift -o .build-direct/keyboard-tests/run
+swiftc -swift-version 5 Sources/ThaiFlow/ThaiKeyboard.swift Sources/ThaiFlow/ThaiPredictor.swift Sources/ThaiFlow/CandidateBar.swift .build-direct/keyboard-tests/main.swift -o .build-direct/keyboard-tests/run
 .build-direct/keyboard-tests/run

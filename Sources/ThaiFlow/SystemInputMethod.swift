@@ -1,6 +1,7 @@
 import AppKit
 import InputMethodKit
 import Carbon
+import ApplicationServices
 import ThaiFlowCore
 
 /// The IMK server and settings UI share one process and one audio session.
@@ -231,7 +232,8 @@ final class InputMethodBridge {
 @objc(ThaiFlowInputController)
 final class ThaiFlowInputController: IMKInputController {
     private(set) var valid = false
-    private var typingContext = ""
+    private var composingText = ""
+    private var lastValidCaretRect: NSRect = .zero
     private let candidateController = CandidateWindowController()
     
     override func activateServer(_ sender: Any!) {
@@ -242,14 +244,17 @@ final class ThaiFlowInputController: IMKInputController {
     }
     
     override func deactivateServer(_ sender: Any!) {
+        flushComposition(client: (sender as? IMKTextInput) ?? self.client())
         disconnect()
     }
     
     override func inputControllerWillClose() {
+        flushComposition(client: self.client())
         disconnect()
     }
 
     override func commitComposition(_ sender: Any!) {
+        flushComposition(client: (sender as? IMKTextInput) ?? self.client())
         dismissCandidates(resetContext: true)
     }
     
@@ -278,6 +283,8 @@ final class ThaiFlowInputController: IMKInputController {
             return true
         }
         if model.active {
+            let textClient = (sender as? IMKTextInput) ?? self.client()
+            flushComposition(client: textClient)
             dismissCandidates(resetContext: true)
             if event.type == .keyDown {
                 model.invalidateInputMethodTarget()
@@ -287,26 +294,30 @@ final class ThaiFlowInputController: IMKInputController {
 
         guard event.type == .keyDown else { return false }
 
+        let textClient = (sender as? IMKTextInput) ?? self.client()
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if mods.contains(.command) || mods.contains(.control) {
+            flushComposition(client: textClient)
             dismissCandidates(resetContext: true)
             return false
         }
 
-        // Candidate bar interactions when visible
+        let keyCode = event.keyCode
+
+        // Candidate bar shortcuts when visible
         if !candidateController.state.candidates.isEmpty {
-            let keyCode = event.keyCode
             if keyCode == 53 { // Esc
-                dismissCandidates(resetContext: false)
+                clearComposition(client: textClient)
+                dismissCandidates(resetContext: true)
                 return true
             }
             if keyCode == 48 && mods.isEmpty { // Tab accepts highlighted candidate
-                acceptCandidate(at: candidateController.state.selectedIndex, client: sender)
+                acceptCandidate(at: candidateController.state.selectedIndex, client: textClient)
                 return true
             }
             if mods == .option, let idx = ThaiKeyboardLayout.optionDigitIndex(forKeyCode: keyCode),
                idx < candidateController.state.candidates.count { // Option + 1..5
-                acceptCandidate(at: idx, client: sender)
+                acceptCandidate(at: idx, client: textClient)
                 return true
             }
             if keyCode == 125 && mods.isEmpty { // Down arrow
@@ -317,36 +328,79 @@ final class ThaiFlowInputController: IMKInputController {
                 candidateController.moveSelection(delta: -1)
                 return true
             }
-            if (keyCode == 36 || keyCode == 76) && mods.isEmpty && candidateController.state.hasNavigated {
-                acceptCandidate(at: candidateController.state.selectedIndex, client: sender)
+            if (keyCode == 36 || keyCode == 76) && mods.isEmpty { // Return
+                if candidateController.state.hasNavigated {
+                    acceptCandidate(at: candidateController.state.selectedIndex, client: textClient)
+                    return true
+                }
+                if !composingText.isEmpty {
+                    flushComposition(client: textClient)
+                    dismissCandidates(resetContext: true)
+                    return true
+                }
+                dismissCandidates(resetContext: true)
+                return false
+            }
+            if keyCode == 49 && mods.isEmpty { // Space
+                if candidateController.state.hasNavigated {
+                    acceptCandidate(at: candidateController.state.selectedIndex, client: textClient)
+                    return true
+                }
+                if !composingText.isEmpty {
+                    flushComposition(client: textClient, append: " ")
+                    dismissCandidates(resetContext: true)
+                    return true
+                }
+                dismissCandidates(resetContext: true)
+                return false
+            }
+        }
+
+        // Composing state shortcuts even if no candidate bar is shown
+        if !composingText.isEmpty && mods.isEmpty {
+            if keyCode == 53 { // Esc
+                clearComposition(client: textClient)
+                dismissCandidates(resetContext: true)
+                return true
+            }
+            if keyCode == 36 || keyCode == 76 { // Return
+                flushComposition(client: textClient)
+                dismissCandidates(resetContext: true)
+                return true
+            }
+            if keyCode == 49 { // Space
+                flushComposition(client: textClient, append: " ")
+                dismissCandidates(resetContext: true)
                 return true
             }
         }
 
         if mods.contains(.option) {
+            flushComposition(client: textClient)
             dismissCandidates(resetContext: true)
             return false
         }
 
-        let keyCode = event.keyCode
-
-        // Backspace: let host delete natively, then refresh prediction on updated context
+        // Backspace: edit composition inline if active, otherwise let host delete natively
         if keyCode == 51 {
-            if !typingContext.isEmpty {
-                typingContext.removeLast()
-            }
-            if model.settings.keyboardPrediction {
-                DispatchQueue.main.async { [weak self] in
-                    self?.refreshPrefixPredictions(client: sender)
+            if !composingText.isEmpty {
+                composingText.removeLast()
+                if composingText.isEmpty {
+                    clearComposition(client: textClient)
+                    dismissCandidates(resetContext: true)
+                } else if let textClient {
+                    updateMarkedComposition(client: textClient)
+                    refreshPrefixPredictions(client: textClient)
                 }
-            } else {
-                dismissCandidates(resetContext: false)
+                return true
             }
+            dismissCandidates(resetContext: true)
             return false
         }
 
-        // Navigation, Space, Return: commit boundary and clear candidate bar
+        // Navigation, Space, Return: commit any active composition and clear candidate bar
         if [49, 36, 76, 123, 124, 125, 126, 117, 115, 119, 116, 121].contains(keyCode) {
+            flushComposition(client: textClient)
             dismissCandidates(resetContext: true)
             return false
         }
@@ -354,43 +408,64 @@ final class ThaiFlowInputController: IMKInputController {
         // Native Thai Kedmanee character mapping
         let shiftDown = mods.contains(.shift)
         guard let mapped = ThaiKeyboardLayout.character(forKeyCode: keyCode, shift: shiftDown) else {
+            flushComposition(client: textClient)
             dismissCandidates(resetContext: true)
             return false
         }
-        guard let textClient = (sender as? IMKTextInput) ?? self.client() else { return false }
+        guard let textClient else { return false }
 
-        textClient.insertText(mapped, replacementRange: NSRange(location: NSNotFound, length: 0))
-
-        if containsThaiScalar(mapped) {
-            typingContext.append(mapped)
-            if typingContext.count > 48 {
-                typingContext = String(typingContext.suffix(48))
+        if model.settings.keyboardPrediction && containsThaiInputScalar(mapped) {
+            if composingText.count >= 28 {
+                flushComposition(client: textClient)
             }
-            if model.settings.keyboardPrediction {
-                refreshPrefixPredictions(client: textClient)
-            } else {
-                dismissCandidates(resetContext: false)
-            }
+            composingText.append(mapped)
+            updateMarkedComposition(client: textClient)
+            refreshPrefixPredictions(client: textClient)
         } else {
+            flushComposition(client: textClient)
             dismissCandidates(resetContext: true)
+            textClient.insertText(mapped, replacementRange: NSRange(location: NSNotFound, length: 0))
         }
         return true
     }
 
-    private func refreshPrefixPredictions(client sender: Any?) {
+    private func updateMarkedComposition(client: IMKTextInput) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: NSColor.secondaryLabelColor,
+            .markedClauseSegment: 0
+        ]
+        let length = (composingText as NSString).length
+        let attrString = NSAttributedString(string: composingText, attributes: attributes)
+        client.setMarkedText(attrString, selectionRange: NSRange(location: length, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    private func flushComposition(client: IMKTextInput?, append suffix: String = "") {
+        let output = composingText + suffix
+        composingText = ""
+        guard !output.isEmpty, let client else { return }
+        client.insertText(output, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    private func clearComposition(client: IMKTextInput?) {
+        composingText = ""
+        client?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    private func refreshPrefixPredictions(client: IMKTextInput) {
         guard let model = InputMethodBridge.shared.model, model.settings.keyboardPrediction else {
             candidateController.hide()
             return
         }
         let terms = TextPolicy.terms(model.settings.terms)
-        let predictions = ThaiPredictor.shared.predictPrefix(forTypingContext: typingContext, customTerms: terms, limit: 5)
-        guard !predictions.isEmpty, let textClient = (sender as? IMKTextInput) ?? self.client() else {
+        let predictions = ThaiPredictor.shared.predictPrefix(forTypingContext: composingText, customTerms: terms, limit: 5)
+        guard !predictions.isEmpty else {
             candidateController.hide()
             return
         }
-        let rect = caretRect(for: textClient)
+        let rect = resolveCaretRect(for: client)
         candidateController.show(candidates: predictions, caretRect: rect) { [weak self] idx in
-            self?.acceptCandidate(at: idx, client: sender)
+            self?.acceptCandidate(at: idx, client: client)
         }
     }
 
@@ -403,41 +478,122 @@ final class ThaiFlowInputController: IMKInputController {
             return
         }
 
-        textClient.insertText(candidate.replacementSuffix, replacementRange: NSRange(location: NSNotFound, length: 0))
-        typingContext.append(candidate.replacementSuffix)
-        if typingContext.count > 48 {
-            typingContext = String(typingContext.suffix(48))
+        if candidate.isNextWord {
+            textClient.insertText(candidate.word, replacementRange: NSRange(location: NSNotFound, length: 0))
+        } else {
+            let committed = composingText + candidate.replacementSuffix
+            composingText = ""
+            textClient.insertText(committed, replacementRange: NSRange(location: NSNotFound, length: 0))
         }
         ThaiPredictor.shared.recordAcceptedWord(candidate.word)
 
         let terms = InputMethodBridge.shared.model.map { TextPolicy.terms($0.settings.terms) } ?? []
         let nextWords = ThaiPredictor.shared.predictNextWord(afterWord: candidate.word, customTerms: terms, limit: 5)
         if !nextWords.isEmpty {
-            let rect = caretRect(for: textClient)
+            let rect = resolveCaretRect(for: textClient)
             candidateController.show(candidates: nextWords, caretRect: rect) { [weak self] nextIdx in
                 self?.acceptCandidate(at: nextIdx, client: textClient)
             }
         } else {
-            candidateController.hide()
+            dismissCandidates(resetContext: true)
         }
     }
 
     private func dismissCandidates(resetContext: Bool) {
         if resetContext {
-            typingContext = ""
+            composingText = ""
+            lastValidCaretRect = .zero
         }
         candidateController.hide()
     }
 
-    private func caretRect(for client: IMKTextInput) -> NSRect {
-        let sel = client.selectedRange()
-        let location = sel.location == NSNotFound ? 0 : sel.location
+    /// 4-tier caret rectangle resolution:
+    /// 1) IMK `attributes(forCharacterIndex:lineHeightRectangle:)`
+    /// 2) IMK `firstRect(forCharacterRange:actualRange:)`
+    /// 3) Accessibility `kAXBoundsForRangeParameterizedAttribute`
+    /// 4) Cached `lastValidCaretRect`
+    private func resolveCaretRect(for client: IMKTextInput) -> NSRect {
+        // Tier 1: IMK lineHeightRectangle (most reliable across native Cocoa, browsers, and Electron with marked text)
+        var lineRect = NSRect.zero
+        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+        if CandidateWindowController.isValidCaretRect(lineRect) {
+            lastValidCaretRect = lineRect
+            return lineRect
+        }
+
+        // Tier 2: IMK firstRect
         var actual = NSRange(location: NSNotFound, length: 0)
-        return client.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: &actual)
+        let firstAtZero = client.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: &actual)
+        if CandidateWindowController.isValidCaretRect(firstAtZero) {
+            lastValidCaretRect = firstAtZero
+            return firstAtZero
+        }
+        let sel = client.selectedRange()
+        if sel.location != NSNotFound {
+            let firstAtSel = client.firstRect(forCharacterRange: NSRange(location: sel.location, length: 0), actualRange: &actual)
+            if CandidateWindowController.isValidCaretRect(firstAtSel) {
+                lastValidCaretRect = firstAtSel
+                return firstAtSel
+            }
+        }
+
+        // Tier 3: Accessibility caret bounds fallback
+        if let axRect = axCaretRect(), CandidateWindowController.isValidCaretRect(axRect) {
+            lastValidCaretRect = axRect
+            return axRect
+        }
+
+        // Tier 4: Cached valid caret rect from active typing session
+        if CandidateWindowController.isValidCaretRect(lastValidCaretRect) {
+            return lastValidCaretRect
+        }
+        return .zero
     }
 
-    private func containsThaiScalar(_ text: String) -> Bool {
-        text.unicodeScalars.contains { (0x0E01...0x0E5B).contains($0.value) }
+    private func axCaretRect() -> NSRect? {
+        guard AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, 0.15)
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focused = focusedRef,
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        let element = unsafeBitCast(focused, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(element, 0.15)
+
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeVal = rangeRef,
+              CFGetTypeID(rangeVal) == AXValueGetTypeID() else { return nil }
+        var cfRange = CFRange()
+        guard AXValueGetValue(unsafeBitCast(rangeVal, to: AXValue.self), .cfRange, &cfRange) else { return nil }
+
+        var queryRange = CFRange(location: cfRange.location, length: 0)
+        guard let queryAXRange = AXValueCreate(.cfRange, &queryRange) else { return nil }
+        var boundsRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXBoundsForRangeParameterizedAttribute as CFString,
+            queryAXRange,
+            &boundsRef
+        ) == .success,
+              let boundsVal = boundsRef,
+              CFGetTypeID(boundsVal) == AXValueGetTypeID() else { return nil }
+        var axRect = CGRect.zero
+        guard AXValueGetValue(unsafeBitCast(boundsVal, to: AXValue.self), .cgRect, &axRect) else { return nil }
+
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        guard primaryHeight > 0 else { return nil }
+        let cocoaY = primaryHeight - (axRect.origin.y + axRect.size.height)
+        return NSRect(x: axRect.origin.x, y: cocoaY, width: axRect.size.width, height: max(16, axRect.size.height))
+    }
+
+    private func containsThaiInputScalar(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            (0x0E01...0x0E3A).contains($0.value) || (0x0E40...0x0E4E).contains($0.value)
+        }
     }
     
     override func menu() -> NSMenu! {

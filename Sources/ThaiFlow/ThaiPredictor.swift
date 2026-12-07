@@ -42,7 +42,13 @@ final class ThaiPredictor {
 
     func predictPrefix(forTypingContext context: String, customTerms: [String] = [], limit: Int = 5) -> [ThaiCandidate] {
         let thaiRun = trailingThaiSubstring(in: context, maxLength: 24)
-        guard thaiRun.count >= 2 else { return [] }
+        let scalarCount = thaiRun.unicodeScalars.count
+        guard scalarCount >= 1 else { return [] }
+
+        if scalarCount == 1 {
+            guard isTriggerableSingleThaiChar(thaiRun) else { return [] }
+            return completions(for: thaiRun, customTerms: customTerms, limit: limit)
+        }
 
         let prefixes = candidatePrefixes(from: thaiRun)
         for prefix in prefixes {
@@ -62,7 +68,6 @@ final class ThaiPredictor {
         if let direct = Self.nextWordBigrams[clean] {
             nextWords = direct
         } else {
-            // Check if the accepted phrase ends with a known bigram trigger
             let sortedKeys = Self.nextWordBigrams.keys.sorted { $0.count > $1.count }
             if let suffixKey = sortedKeys.first(where: { clean.hasSuffix($0) }),
                let hits = Self.nextWordBigrams[suffixKey] {
@@ -70,7 +75,6 @@ final class ThaiPredictor {
             }
         }
 
-        // Also offer any custom hotword that wasn't just typed if bigrams are empty
         if nextWords.isEmpty {
             return []
         }
@@ -93,13 +97,15 @@ final class ThaiPredictor {
     // MARK: - Prefix Extraction & Merging
 
     private func completions(for prefix: String, customTerms: [String], limit: Int) -> [ThaiCandidate] {
+        let prefixScalars = Array(prefix.unicodeScalars)
+        let prefixScalarCount = prefixScalars.count
         var orderedWords: [String] = []
         var seen = Set<String>()
 
         func appendIfValid(_ candidate: String) {
             let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix(prefix),
-                  trimmed.count > prefix.count,
+            guard trimmed.unicodeScalars.starts(with: prefixScalars),
+                  trimmed.unicodeScalars.count > prefixScalarCount,
                   trimmed.count <= 24,
                   seen.insert(trimmed).inserted else { return }
             orderedWords.append(trimmed)
@@ -112,14 +118,14 @@ final class ThaiPredictor {
 
         // Layer 1b: Learned personal words (highest frequency first)
         let learnedMatches = learnedCounts
-            .filter { $0.key.hasPrefix(prefix) && $0.key.count > prefix.count }
+            .filter { $0.key.unicodeScalars.starts(with: prefixScalars) && $0.key.unicodeScalars.count > prefixScalarCount }
             .sorted { $0.value > $1.value }
         for (word, _) in learnedMatches {
             appendIfValid(word)
         }
 
         // Layer 2: Curated conversational core lexicon
-        for word in Self.coreLexicon where word.hasPrefix(prefix) {
+        for word in Self.coreLexicon where word.unicodeScalars.starts(with: prefixScalars) {
             appendIfValid(word)
         }
 
@@ -134,8 +140,8 @@ final class ThaiPredictor {
                 inSpellDocumentWithTag: 0
             ) {
                 let filtered = systemCompletions
-                    .filter { $0.hasPrefix(prefix) && $0.count > prefix.count && $0.count <= 18 }
-                    .sorted { $0.count < $1.count }
+                    .filter { $0.unicodeScalars.starts(with: prefixScalars) && $0.unicodeScalars.count > prefixScalarCount && $0.count <= 18 }
+                    .sorted { $0.unicodeScalars.count < $1.unicodeScalars.count }
                 for item in filtered {
                     appendIfValid(item)
                     if orderedWords.count >= limit * 2 { break }
@@ -144,11 +150,12 @@ final class ThaiPredictor {
         }
 
         return orderedWords.prefix(limit).map { word in
-            ThaiCandidate(
+            let suffix = String(String.UnicodeScalarView(word.unicodeScalars.dropFirst(prefixScalarCount)))
+            return ThaiCandidate(
                 id: word,
                 word: word,
                 matchedPrefix: prefix,
-                replacementSuffix: String(word.dropFirst(prefix.count)),
+                replacementSuffix: suffix,
                 isNextWord: false
             )
         }
@@ -170,7 +177,7 @@ final class ThaiPredictor {
         var seen = Set<String>()
 
         func add(_ s: String) {
-            guard s.count >= 2, seen.insert(s).inserted else { return }
+            guard s.unicodeScalars.count >= 2, seen.insert(s).inserted else { return }
             candidates.append(s)
         }
 
@@ -193,15 +200,33 @@ final class ThaiPredictor {
             add(String(thaiRun[last]))
         }
 
-        // Also try sliding suffix lengths (longest first, >= 2 chars) so partial words mid-typing match reliably
         let maxSlice = min(12, thaiRun.count)
         if maxSlice >= 2 {
             for length in stride(from: maxSlice, through: 2, by: -1) {
                 add(String(thaiRun.suffix(length)))
             }
         }
+        if thaiRun.count == 1 && thaiRun.unicodeScalars.count >= 2 {
+            add(thaiRun)
+        }
 
-        return candidates.sorted { $0.count > $1.count }
+        var ordered = candidates.sorted { $0.unicodeScalars.count > $1.unicodeScalars.count }
+        // Lowest-priority fallback: single trailing consonant or leading vowel when longer suffixes yield no match
+        if let lastScalar = thaiRun.unicodeScalars.last {
+            let tail = String(lastScalar)
+            if isTriggerableSingleThaiChar(tail) {
+                ordered.append(tail)
+            }
+        }
+        return ordered
+    }
+
+    /// Consonants (ก–ฮ) and leading vowels (เ แ โ ใ ไ) trigger single-character predictions; orphan tone/combining marks do not.
+    private func isTriggerableSingleThaiChar(_ single: String) -> Bool {
+        guard single.count == 1, let scalar = single.unicodeScalars.first, single.unicodeScalars.count == 1 else {
+            return false
+        }
+        return (0x0E01...0x0E2E).contains(scalar.value) || (0x0E40...0x0E44).contains(scalar.value)
     }
 
     private func isThaiCharacter(_ ch: Character) -> Bool {
@@ -212,50 +237,72 @@ final class ThaiPredictor {
     // MARK: - Curated Everyday Thai Lexicon & Next-Word Bigrams
 
     private static let coreLexicon: [String] = [
-        // Greetings & polite essentials
-        "สวัสดี", "สวัสดีครับ", "สวัสดีค่ะ", "สวัสดีตอนเช้า", "สวัสดีตอนบ่าย", "สวัสดีตอนเย็น",
-        "ขอบคุณ", "ขอบคุณครับ", "ขอบคุณค่ะ", "ขอบคุณมาก", "ขอบคุณมากครับ", "ขอบคุณมากค่ะ",
-        "ขอโทษ", "ขอโทษครับ", "ขอโทษค่ะ", "ขออภัย", "ไม่เป็นไร", "ไม่เป็นไรครับ", "ไม่เป็นไรค่ะ",
-        "ยินดีครับ", "ยินดีค่ะ", "ยินดีที่ได้รู้จัก", "ยินดีต้อนรับ",
-        "สบายดีไหม", "สบายดีครับ", "สบายดีค่ะ", "ได้เลยครับ", "ได้เลยค่ะ", "ได้เลยครับผม",
-        "ครับผม", "นะครับ", "นะคะ", "ตกลงครับ", "ตกลงค่ะ", "เข้าใจแล้ว", "เข้าใจแล้วครับ",
-
-        // Pronouns & common starters
-        "ผมชื่อ", "ผมมาจาก", "ดิฉันชื่อ", "ดิฉันมาจาก", "คุณชื่ออะไร", "คุณสบายดีไหม",
-        "พวกเรา", "ทุกคน", "ตัวเอง", "เพื่อนๆ", "ครอบครัว", "ผู้ใหญ่", "เด็กๆ",
-
-        // Places & Thailand geography
-        "กรุงเทพมหานคร", "กรุงเทพฯ", "กรุงเทพ", "ประเทศไทย", "ภาษาไทย", "คนไทย", "อาหารไทย",
-        "เชียงใหม่", "ภูเก็ต", "พัทยา", "ชลบุรี", "ขอนแก่น", "หาดใหญ่", "อยุธยา", "สุขุมวิท",
-        "สีลม", "สยาม", "อโศก", "ทองหล่อ", "เอกมัย", "รัชดา", "ลาดพร้าว", "ดอนเมือง", "สุวรรณภูมิ",
-
-        // Time & numbers
-        "วันนี้", "พรุ่งนี้", "เมื่อวาน", "มะรืนนี้", "ตอนนี้", "เดี๋ยวนี้", "เมื่อกี้", "สักครู่",
-        "ปีนี้", "ปีหน้า", "ปีที่แล้ว", "เดือนนี้", "เดือนหน้า", "สัปดาห์นี้", "อาทิตย์หน้า",
-        "ตอนเช้า", "ตอนเที่ยง", "ตอนบ่าย", "ตอนเย็น", "ตอนกลางคืน", "ทุกวัน", "ตลอดเวลา",
-        "ชั่วโมง", "นาที", "วินาที", "เท่าไหร่", "กี่โมง", "กี่บาท", "มีอายุ",
-
-        // Everyday verbs & conversation
-        "ทำงาน", "ประชุม", "นัดหมาย", "เดินทาง", "กลับบ้าน", "ไปเที่ยว", "พักผ่อน", "ออกกำลังกาย",
-        "กินข้าว", "รับประทาน", "ดื่มกาแฟ", "สั่งอาหาร", "จ่ายเงิน", "โอนเงิน", "สแกนจ่าย",
-        "ติดต่อ", "สอบถาม", "แนะนำ", "ช่วยเหลือ", "อธิบาย", "ตรวจสอบ", "ยืนยัน", "ยกเลิก",
-        "แก้ไข", "ปรับปรุง", "พัฒนา", "ออกแบบ", "ทดสอบ", "ส่งข้อความ", "โทรศัพท์",
-        "อ่านหนังสือ", "เขียนโปรแกรม", "เรียนภาษาไทย", "ฟังเพลง", "ดูหนัง", "ถ่ายรูป",
-        "ต้องการ", "อยากจะ", "กำลังจะ", "น่าจะ", "อาจจะ", "ควรจะ", "สามารถ", "เรียบร้อย",
-        "สำเร็จ", "พร้อมแล้ว", "รอสักครู่", "ช่วยหน่อย", "ดูให้หน่อย", "ส่งให้หน่อย",
-
-        // Question & connector words
-        "อะไร", "ที่ไหน", "เมื่อไหร่", "ทำไม", "อย่างไร", "ยังไง", "ใคร", "อันไหน",
-        "แต่ว่า", "เพราะว่า", "ดังนั้น", "ฉะนั้น", "เพราะฉะนั้น", "นอกจากนี้", "หลังจากนั้น",
-        "อย่างไรก็ตาม", "แล้วก็", "หรือว่า", "ถ้าหาก", "ถึงแม้ว่า", "สำหรับ", "เกี่ยวกับ",
-
-        // Nouns: daily life, tech, travel, work
-        "มหาวิทยาลัย", "โรงเรียน", "โรงพยาบาล", "โรงแรม", "สนามบิน", "สถานีรถไฟ", "รถไฟฟ้า",
-        "ร้านอาหาร", "ร้านกาแฟ", "ห้างสรรพสินค้า", "ตลาดนัด", "สำนักงาน", "บริษัท", "องค์กร",
-        "คอมพิวเตอร์", "อินเทอร์เน็ต", "แอปพลิเคชัน", "โปรแกรม", "ซอฟต์แวร์", "คีย์บอร์ด",
-        "เอกสาร", "รายละเอียด", "ข้อมูล", "ปัญหา", "คำถาม", "คำตอบ", "ความหมาย", "ความเห็น",
-        "อากาศดี", "อากาศร้อน", "ฝนตก", "รถติด", "อร่อยมาก", "สวยงาม", "น่ารัก", "สำคัญมาก",
-        "ราคาถูก", "ราคาแพง", "คุณภาพดี", "บริการดี", "ปลอดภัย", "สะดวกสบาย", "รวดเร็ว"
+        // ก
+        "กับ", "กำลัง", "กินข้าว", "กรุงเทพมหานคร", "กาแฟ", "ก่อน", "กลับบ้าน", "กรุณา", "กระเป๋า", "กรุงเทพฯ", "กรุงเทพ",
+        // ข
+        "ขอบคุณ", "ขอบคุณครับ", "ขอบคุณค่ะ", "ขอบคุณมาก", "ขอโทษ", "ขอโทษครับ", "ขอโทษค่ะ", "ข้อมูล", "ของ", "ข่าว", "ขออภัย",
+        // ค
+        "ครับ", "คุณ", "ค่ะ", "ครับผม", "คนไทย", "คอมพิวเตอร์", "คิดถึง", "ความหมาย", "ครอบครัว", "คุณชื่ออะไร", "คุณสบายดีไหม",
+        // ง
+        "งาน", "ง่าย", "เงิน", "ง่วง", "งง",
+        // จ
+        "จริง", "จะ", "จ่ายเงิน", "จังหวัด", "จำได้", "เจอกัน", "จ้ะ", "จ้า",
+        // ฉ ซ ญ
+        "ฉัน", "ชื่อ", "ช่วย", "ชอบ", "ชั่วโมง", "เชียงใหม่", "ช่วงนี้", "ช่วยหน่อย", "ซื้อ", "ซ้าย", "ญี่ปุ่น",
+        // ด
+        "ดี", "ได้", "ด้วย", "ดูหนัง", "ดื่มกาแฟ", "เดินทาง", "ได้เลยครับ", "ได้เลยค่ะ", "ดิฉันชื่อ", "ดังนั้น", "ดอนเมือง",
+        // ต
+        "ตอนนี้", "ต้อง", "ต้องการ", "ตกลงครับ", "ตกลงค่ะ", "ตอนเช้า", "ตอนบ่าย", "ตอนเย็น", "ติดต่อ", "ตลาด", "ตัวเอง",
+        // ถ
+        "ถ้า", "ถึง", "ถาม", "ถ่ายรูป", "ถนน", "ถ้าหาก",
+        // ท
+        "ทำงาน", "ที่ไหน", "ทำไม", "ทุกคน", "เท่าไหร่", "ท่องเที่ยว", "ทองหล่อ", "ที่แล้ว",
+        // ธ
+        "ธรรมดา", "ธุรกิจ", "ธนาคาร",
+        // น
+        "นะครับ", "นะคะ", "น่าจะ", "นัดหมาย", "น่ารัก", "นาที", "นอกจากนี้", "นี่", "นี้",
+        // บ
+        "บ้าน", "บอก", "บริษัท", "บางที", "บริการดี", "บาท",
+        // ป
+        "ปีนี้", "ประเทศไทย", "ประชุม", "ปัญหา", "ปรับปรุง", "ปลอดภัย", "ปีหน้า", "ปีที่แล้ว",
+        // ผ
+        "ผม", "ผมชื่อ", "ผมมาจาก", "ผู้ใหญ่", "ผลไม้", "ผ่าน",
+        // ฝ
+        "ฝนตก", "ฝาก", "ฝึก",
+        // พ
+        "พรุ่งนี้", "พวกเรา", "พูด", "พักผ่อน", "พัฒนา", "พร้อมแล้ว", "พัทยา", "เพื่อนๆ",
+        // ฟ
+        "ฟังเพลง", "ฟรี", "ฟิตเนส", "ไฟฟ้า",
+        // ภ
+        "ภาษาไทย", "ภูเก็ต", "ภาพถ่าย", "ภูมิใจ", "ภายหลัง",
+        // ม
+        "มาก", "มาจาก", "มหาวิทยาลัย", "มีอายุ", "เมื่อวาน", "มื้อเที่ยง", "มี", "ไม่",
+        // ย
+        "ยินดีครับ", "ยินดีค่ะ", "ยินดีที่ได้รู้จัก", "ยัง", "อยาก", "ยืนยัน", "ยกเลิก", "ยาว", "ยังไง",
+        // ร
+        "ราคา", "ร้านอาหาร", "โรงพยาบาล", "โรงเรียน", "โรงแรม", "เรียบร้อย", "รอสักครู่", "ร้านกาแฟ", "รวดเร็ว", "รายละเอียด",
+        // ล
+        "ลอง", "ลงทะเบียน", "ลืม", "ลูกค้า", "ละเอียด", "ลาพักร้อน", "ลาดพร้าว",
+        // ว
+        "วันนี้", "เวลา", "ว่างไหม", "วันหยุด", "วิธี", "วางแผน", "วินาที",
+        // ศ ส
+        "สวัสดี", "สวัสดีครับ", "สวัสดีค่ะ", "สวัสดีตอนเช้า", "สบายดีไหม", "สบายดีครับ", "สอบถาม", "สนามบิน", "ส่งข้อความ", "สามารถ", "สุวรรณภูมิ", "สุขุมวิท", "สีลม", "สยาม", "สำหรับ",
+        // ห
+        "หรือ", "หน่อย", "หนังสือ", "ห้างสรรพสินค้า", "ห้องประชุม", "หมายถึง", "หลาย", "หาดใหญ่", "หลังจากนั้น",
+        // อ
+        "อะไร", "อาหาร", "อากาศดี", "อร่อยมาก", "อยากจะ", "อธิบาย", "อินเทอร์เน็ต", "อยู่", "อยุธยา", "อโศก", "อย่างไร", "อาหารไทย", "อันไหน",
+        // ฮ
+        "ฮะ", "ฮัลโหล",
+        // เ (leading vowel)
+        "เป็น", "เวลา", "เพื่อน", "เรียน", "เดิน", "เดินทาง", "เริ่มต้น", "เมื่อวาน", "เข้าใจแล้ว", "เชียงใหม่", "เดี๋ยวนี้", "เมื่อกี้", "เอกสาร", "เอกมัย", "เก็บ",
+        // แ (leading vowel)
+        "แต่", "แต่ว่า", "แนะนำ", "แล้วก็", "แก้ไข", "แอปพลิเคชัน", "แพง", "แน่นอน",
+        // โ (leading vowel)
+        "โรงพยาบาล", "โรงเรียน", "โรงแรม", "โทรศัพท์", "โอนเงิน", "โปรแกรม", "โดย",
+        // ใ (leading vowel)
+        "ใช่", "ใหญ่", "ใหม่", "ใกล้", "ใคร", "ใช้ได้", "ใจ",
+        // ไ (leading vowel)
+        "ไม่", "ไม่เป็นไร", "ไม่เป็นไรครับ", "ไป", "ได้", "ไทย", "ไปไหน", "ไปเที่ยว", "ได้เลยครับ", "ไหน", "ไหม"
     ]
 
     private static let nextWordBigrams: [String: [String]] = [

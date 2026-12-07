@@ -63,14 +63,13 @@ struct CandidateBarView: View {
                             .foregroundStyle(isSelected ? accentColor : mutedTextColor)
 
                         Text(candidate.word)
-                            .font(.custom("Sukhumvit Set", size: 13.5))
-                            .fontWeight(isSelected ? .semibold : .regular)
+                            .font(.system(size: 14.5, weight: isSelected ? .medium : .regular))
                             .foregroundStyle(textColor)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4.5)
+                    .padding(.vertical, 5.5)
                     .background(
                         RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                             .fill(
@@ -136,6 +135,24 @@ final class CandidateWindowController {
     private var panel: CandidatePanel?
     private var hostingView: NSHostingView<CandidateBarView>?
 
+    /// Rejects `(0, 0, 0, h)` and `(0, maxY, 0, 0)` garbage coordinates returned by some IMK clients.
+    static func isValidCaretRect(_ rect: NSRect, screens: [NSRect] = NSScreen.screens.map(\.frame)) -> Bool {
+        guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite else {
+            return false
+        }
+        if abs(rect.origin.x) < 1 && abs(rect.origin.y) < 1 {
+            return false
+        }
+        if abs(rect.origin.x) < 1 && rect.size.width == 0 && rect.size.height == 0 {
+            return false
+        }
+        if !screens.isEmpty {
+            return screens.contains { $0.insetBy(dx: -40, dy: -40).contains(rect.origin) }
+        }
+        return true
+    }
+
     func show(candidates: [ThaiCandidate], caretRect: NSRect, onSelect: @escaping (Int) -> Void) {
         guard !candidates.isEmpty else {
             hide()
@@ -153,22 +170,24 @@ final class CandidateWindowController {
 
         let size = hostingView?.fittingSize ?? NSSize(width: 240, height: 58)
         let shadowMargin: CGFloat = 12
-        let screen = targetScreen(for: caretRect)
+        let hasValidCaret = Self.isValidCaretRect(caretRect)
+        let screen = targetScreen(for: hasValidCaret ? caretRect : .zero)
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         var originX: CGFloat
         var originY: CGFloat
-        if caretRect != .zero {
+        if hasValidCaret {
+            let lineHeight = max(16, caretRect.height)
             originX = caretRect.minX - shadowMargin
             originY = caretRect.minY - size.height + shadowMargin - 4
             if originY < visible.minY + 8 {
-                // Flip above the text line if near bottom edge of screen
-                originY = caretRect.maxY - shadowMargin + 4
+                // Flip above the text line when near bottom of screen
+                originY = caretRect.minY + lineHeight - shadowMargin + 4
             }
         } else {
             let mouse = NSEvent.mouseLocation
             originX = mouse.x - size.width * 0.25
-            originY = max(visible.minY + 86, mouse.y - size.height - 16)
+            originY = mouse.y - size.height - 16
         }
 
         originX = min(max(visible.minX + 6, originX), visible.maxX - size.width - 6)
@@ -226,7 +245,7 @@ final class CandidateWindowController {
 
     private func targetScreen(for caretRect: NSRect) -> NSScreen? {
         if caretRect != .zero,
-           let match = NSScreen.screens.first(where: { $0.frame.intersects(caretRect) || $0.frame.contains(caretRect.origin) }) {
+           let match = NSScreen.screens.first(where: { $0.frame.insetBy(dx: -40, dy: -40).contains(caretRect.origin) }) {
             return match
         }
         let mouse = NSEvent.mouseLocation

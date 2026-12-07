@@ -53,4 +53,28 @@ predictor.recordAcceptedWord("สวัสดีตอนบ่าย")
 let learned = predictor.predictPrefix(forTypingContext: "สวัสดีตอน")
 check(learned.first?.word == "สวัสดีตอนบ่าย", "Adaptive frequency ranks accepted phrase first")
 
+// Single consonant & leading vowel immediate prediction (Chinese-IME style)
+let singleKo = predictor.predictPrefix(forTypingContext: "ก")
+check(singleKo.contains(where: { $0.word == "กับ" && $0.replacementSuffix == "\u{0E31}บ" }), "Single consonant ก triggers immediate candidates")
+check(singleKo.contains(where: { $0.word == "กรุงเทพมหานคร" }), "Single consonant ก includes กรุงเทพมหานคร")
+
+let singleSo = predictor.predictPrefix(forTypingContext: "ส")
+check(singleSo.contains(where: { $0.word == "สวัสดี" }), "Single consonant ส triggers สวัสดี")
+
+let singleKho = predictor.predictPrefix(forTypingContext: "ค")
+check(singleKho.contains(where: { $0.word == "ครับ" }), "Single consonant ค triggers ครับ")
+
+let singleMai = predictor.predictPrefix(forTypingContext: "ไ")
+check(singleMai.contains(where: { $0.word == "ไม่" }), "Single leading vowel ไ triggers ไม่")
+
+check(predictor.predictPrefix(forTypingContext: "\u{0E48}").isEmpty, "Orphan tone mark does not trigger candidates")
+
+// Caret coordinate validation (must reject degenerate corner coordinates)
+let fakeScreens = [NSRect(x: 0, y: 0, width: 1728, height: 1117)]
+check(!CandidateWindowController.isValidCaretRect(.zero, screens: fakeScreens), "Reject zero caret rect")
+check(!CandidateWindowController.isValidCaretRect(NSRect(x: 0, y: 0, width: 0, height: 18), screens: fakeScreens), "Reject bottom-left (0, 0, 0, 18) caret rect")
+check(!CandidateWindowController.isValidCaretRect(NSRect(x: 0, y: 900, width: 0, height: 0), screens: fakeScreens), "Reject top-left (0, 900, 0, 0) caret rect")
+check(!CandidateWindowController.isValidCaretRect(NSRect(x: -500, y: 400, width: 1, height: 18), screens: fakeScreens), "Reject off-screen caret rect")
+check(CandidateWindowController.isValidCaretRect(NSRect(x: 420, y: 620, width: 2, height: 18), screens: fakeScreens), "Accept valid on-screen caret rect")
+
 print("PASS: \(checks) Thai Kedmanee keyboard and prediction checks")
