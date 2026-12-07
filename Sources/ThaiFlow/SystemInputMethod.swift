@@ -1,6 +1,7 @@
 import AppKit
 import InputMethodKit
 import Carbon
+import ThaiFlowCore
 
 /// The IMK server and settings UI share one process and one audio session.
 final class InputMethodBridge {
@@ -230,6 +231,8 @@ final class InputMethodBridge {
 @objc(ThaiFlowInputController)
 final class ThaiFlowInputController: IMKInputController {
     private(set) var valid = false
+    private var typingContext = ""
+    private let candidateController = CandidateWindowController()
     
     override func activateServer(_ sender: Any!) {
         valid = true
@@ -245,9 +248,14 @@ final class ThaiFlowInputController: IMKInputController {
     override func inputControllerWillClose() {
         disconnect()
     }
+
+    override func commitComposition(_ sender: Any!) {
+        dismissCandidates(resetContext: true)
+    }
     
     private func disconnect() {
         valid = false
+        dismissCandidates(resetContext: true)
         if InputMethodBridge.shared.controller === self {
             InputMethodBridge.shared.controller = nil
             InputMethodBridge.shared.model?.inputMethodDeactivated()
@@ -269,10 +277,167 @@ final class ThaiFlowInputController: IMKInputController {
             NSLog("ThaiFlowE2E: hotkey consumed event type=%ld", event.type.rawValue)
             return true
         }
-        if event.type == .keyDown, model.active {
-            model.invalidateInputMethodTarget()
+        if model.active {
+            dismissCandidates(resetContext: true)
+            if event.type == .keyDown {
+                model.invalidateInputMethodTarget()
+            }
+            return false
         }
-        return false
+
+        guard event.type == .keyDown else { return false }
+
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.contains(.command) || mods.contains(.control) {
+            dismissCandidates(resetContext: true)
+            return false
+        }
+
+        // Candidate bar interactions when visible
+        if !candidateController.state.candidates.isEmpty {
+            let keyCode = event.keyCode
+            if keyCode == 53 { // Esc
+                dismissCandidates(resetContext: false)
+                return true
+            }
+            if keyCode == 48 && mods.isEmpty { // Tab accepts highlighted candidate
+                acceptCandidate(at: candidateController.state.selectedIndex, client: sender)
+                return true
+            }
+            if mods == .option, let idx = ThaiKeyboardLayout.optionDigitIndex(forKeyCode: keyCode),
+               idx < candidateController.state.candidates.count { // Option + 1..5
+                acceptCandidate(at: idx, client: sender)
+                return true
+            }
+            if keyCode == 125 && mods.isEmpty { // Down arrow
+                candidateController.moveSelection(delta: 1)
+                return true
+            }
+            if keyCode == 126 && mods.isEmpty { // Up arrow
+                candidateController.moveSelection(delta: -1)
+                return true
+            }
+            if (keyCode == 36 || keyCode == 76) && mods.isEmpty && candidateController.state.hasNavigated {
+                acceptCandidate(at: candidateController.state.selectedIndex, client: sender)
+                return true
+            }
+        }
+
+        if mods.contains(.option) {
+            dismissCandidates(resetContext: true)
+            return false
+        }
+
+        let keyCode = event.keyCode
+
+        // Backspace: let host delete natively, then refresh prediction on updated context
+        if keyCode == 51 {
+            if !typingContext.isEmpty {
+                typingContext.removeLast()
+            }
+            if model.settings.keyboardPrediction {
+                DispatchQueue.main.async { [weak self] in
+                    self?.refreshPrefixPredictions(client: sender)
+                }
+            } else {
+                dismissCandidates(resetContext: false)
+            }
+            return false
+        }
+
+        // Navigation, Space, Return: commit boundary and clear candidate bar
+        if [49, 36, 76, 123, 124, 125, 126, 117, 115, 119, 116, 121].contains(keyCode) {
+            dismissCandidates(resetContext: true)
+            return false
+        }
+
+        // Native Thai Kedmanee character mapping
+        let shiftDown = mods.contains(.shift)
+        guard let mapped = ThaiKeyboardLayout.character(forKeyCode: keyCode, shift: shiftDown) else {
+            dismissCandidates(resetContext: true)
+            return false
+        }
+        guard let textClient = (sender as? IMKTextInput) ?? self.client() else { return false }
+
+        textClient.insertText(mapped, replacementRange: NSRange(location: NSNotFound, length: 0))
+
+        if containsThaiScalar(mapped) {
+            typingContext.append(mapped)
+            if typingContext.count > 48 {
+                typingContext = String(typingContext.suffix(48))
+            }
+            if model.settings.keyboardPrediction {
+                refreshPrefixPredictions(client: textClient)
+            } else {
+                dismissCandidates(resetContext: false)
+            }
+        } else {
+            dismissCandidates(resetContext: true)
+        }
+        return true
+    }
+
+    private func refreshPrefixPredictions(client sender: Any?) {
+        guard let model = InputMethodBridge.shared.model, model.settings.keyboardPrediction else {
+            candidateController.hide()
+            return
+        }
+        let terms = TextPolicy.terms(model.settings.terms)
+        let predictions = ThaiPredictor.shared.predictPrefix(forTypingContext: typingContext, customTerms: terms, limit: 5)
+        guard !predictions.isEmpty, let textClient = (sender as? IMKTextInput) ?? self.client() else {
+            candidateController.hide()
+            return
+        }
+        let rect = caretRect(for: textClient)
+        candidateController.show(candidates: predictions, caretRect: rect) { [weak self] idx in
+            self?.acceptCandidate(at: idx, client: sender)
+        }
+    }
+
+    private func acceptCandidate(at index: Int, client sender: Any?) {
+        let items = candidateController.state.candidates
+        guard index >= 0 && index < items.count else { return }
+        let candidate = items[index]
+        guard let textClient = (sender as? IMKTextInput) ?? self.client() else {
+            dismissCandidates(resetContext: true)
+            return
+        }
+
+        textClient.insertText(candidate.replacementSuffix, replacementRange: NSRange(location: NSNotFound, length: 0))
+        typingContext.append(candidate.replacementSuffix)
+        if typingContext.count > 48 {
+            typingContext = String(typingContext.suffix(48))
+        }
+        ThaiPredictor.shared.recordAcceptedWord(candidate.word)
+
+        let terms = InputMethodBridge.shared.model.map { TextPolicy.terms($0.settings.terms) } ?? []
+        let nextWords = ThaiPredictor.shared.predictNextWord(afterWord: candidate.word, customTerms: terms, limit: 5)
+        if !nextWords.isEmpty {
+            let rect = caretRect(for: textClient)
+            candidateController.show(candidates: nextWords, caretRect: rect) { [weak self] nextIdx in
+                self?.acceptCandidate(at: nextIdx, client: textClient)
+            }
+        } else {
+            candidateController.hide()
+        }
+    }
+
+    private func dismissCandidates(resetContext: Bool) {
+        if resetContext {
+            typingContext = ""
+        }
+        candidateController.hide()
+    }
+
+    private func caretRect(for client: IMKTextInput) -> NSRect {
+        let sel = client.selectedRange()
+        let location = sel.location == NSNotFound ? 0 : sel.location
+        var actual = NSRange(location: NSNotFound, length: 0)
+        return client.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: &actual)
+    }
+
+    private func containsThaiScalar(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x0E01...0x0E5B).contains($0.value) }
     }
     
     override func menu() -> NSMenu! {

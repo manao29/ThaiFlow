@@ -275,7 +275,7 @@ if CommandLine.arguments.contains("--register-input-method") || CommandLine.argu
     print(InputMethodBridge.repairInstalled())
 } else if CommandLine.arguments.contains("--diagnostics") {
     let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "th-TH"))
-    print("ThaiFlow 0.5.0")
+    print("ThaiFlow 0.5.1")
     print("Thai locale: \(recognizer != nil)")
     print("Speech available: \(recognizer?.isAvailable == true)")
     print("On-device support: \(recognizer?.supportsOnDeviceRecognition == true)")

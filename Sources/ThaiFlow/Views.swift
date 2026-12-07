@@ -83,36 +83,6 @@ private struct ThaiFlowPalette {
     }
 }
 
-private struct ThaiFlowFloatingPalette {
-    let isDark: Bool
-    let surface: Color
-    let text: Color
-    let textMuted: Color
-    let accent: Color
-    let barIdle: Color
-    let danger: Color
-
-    init(colorScheme: ColorScheme) {
-        let dark = (colorScheme == .dark)
-        self.isDark = dark
-        if dark {
-            self.surface = Color(red: 20 / 255, green: 20 / 255, blue: 23 / 255)
-            self.text = Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255)
-            self.textMuted = Color(red: 148 / 255, green: 152 / 255, blue: 164 / 255)
-            self.accent = Color(red: 96 / 255, green: 165 / 255, blue: 250 / 255)
-            self.barIdle = Color.white.opacity(0.24)
-            self.danger = Color(red: 248 / 255, green: 113 / 255, blue: 113 / 255)
-        } else {
-            self.surface = Color(red: 252 / 255, green: 252 / 255, blue: 253 / 255)
-            self.text = Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255)
-            self.textMuted = Color(red: 102 / 255, green: 106 / 255, blue: 118 / 255)
-            self.accent = Color(red: 27 / 255, green: 78 / 255, blue: 216 / 255)
-            self.barIdle = Color.black.opacity(0.18)
-            self.danger = Color(red: 220 / 255, green: 38 / 255, blue: 38 / 255)
-        }
-    }
-}
-
 // MARK: - Navigation & Search Metadata
 
 enum Page: String, CaseIterable, Identifiable {
@@ -249,6 +219,7 @@ struct SettingsView: View {
         SettingsSearchEntry(id: "appearance", title: "外观模式", page: .general, keywords: "浅色 深色 跟随系统 主题"),
         SettingsSearchEntry(id: "sound", title: "开始录音提示音", page: .general, keywords: "声音 音效"),
         SettingsSearchEntry(id: "menubar", title: "菜单栏图标", page: .general, keywords: "状态栏 右上角"),
+        SettingsSearchEntry(id: "kbd_predict", title: "泰语键盘联想预测", page: .speech, keywords: "打字 候选词 Kedmanee 键盘 预测 Tab"),
         SettingsSearchEntry(id: "spacing", title: "无标点空格分句", page: .speech, keywords: "分句 停顿 标点 空格 断句"),
         SettingsSearchEntry(id: "fillers", title: "过滤口语连缀词", page: .speech, keywords: "口吃 重复 เอ่อ แบบว่า 清理"),
         SettingsSearchEntry(id: "separate", title: "连续听写分隔空格", page: .speech, keywords: "续说 空格 光标"),
@@ -693,6 +664,14 @@ struct SettingsView: View {
 
     private var speechSection: some View {
         VStack(alignment: .leading, spacing: 22) {
+            settingsSection(title: "泰语键盘与预测") {
+                toggleRow(
+                    title: "泰语键盘联想预测",
+                    subtitle: "使用泰语 Kedmanee 键盘输入时在光标下方实时预测词汇，按 Tab 或 ⌥1–5 上屏",
+                    isOn: $settings.keyboardPrediction
+                )
+            }
+
             settingsSection(title: "泰语流式文本净化") {
                 toggleRow(
                     title: "无标点智能空格分句",
@@ -1044,8 +1023,8 @@ struct SettingsView: View {
     // MARK: - Tab 5: About
 
     private var aboutSection: some View {
-        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.0"
-        let buildVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "11"
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.1"
+        let buildVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "12"
 
         return VStack(alignment: .leading, spacing: 20) {
             ZStack {
@@ -1359,41 +1338,59 @@ private struct SpeechTestButton: View {
     }
 }
 
-// MARK: - Frosted Glass Capsule HUD (Snippy Floating Aesthetic)
+// MARK: - Deep Obsidian Capsule HUD
 
 private struct AcousticBarMeter: View {
-    let level: Float
+    let bands: [Float]
     let active: Bool
-    let accent: Color
-    let idle: Color
 
-    private let weights: [CGFloat] = [0.32, 0.52, 0.74, 0.92, 1.0, 0.92, 0.74, 0.52, 0.32]
+    private let weights: [CGFloat] = [0.34, 0.50, 0.68, 0.84, 0.96, 1.0, 0.96, 0.84, 0.68, 0.50, 0.34]
+    private let barColors: [Color] = [
+        Color(red: 156 / 255, green: 160 / 255, blue: 170 / 255),
+        Color(red: 176 / 255, green: 180 / 255, blue: 189 / 255),
+        Color(red: 196 / 255, green: 200 / 255, blue: 208 / 255),
+        Color(red: 218 / 255, green: 220 / 255, blue: 226 / 255),
+        Color(red: 238 / 255, green: 240 / 255, blue: 244 / 255),
+        Color(red: 250 / 255, green: 250 / 255, blue: 252 / 255),
+        Color(red: 238 / 255, green: 240 / 255, blue: 244 / 255),
+        Color(red: 218 / 255, green: 220 / 255, blue: 226 / 255),
+        Color(red: 196 / 255, green: 200 / 255, blue: 208 / 255),
+        Color(red: 176 / 255, green: 180 / 255, blue: 189 / 255),
+        Color(red: 156 / 255, green: 160 / 255, blue: 170 / 255)
+    ]
+    private let idleColor = Color.white.opacity(0.24)
 
     var body: some View {
-        let clamped = CGFloat(max(0, min(1, level)))
         HStack(spacing: 3) {
             ForEach(0..<weights.count, id: \.self) { index in
-                let weight = weights[index]
+                let raw = index < bands.count ? CGFloat(max(0, min(1, bands[index]))) : 0
                 let barHeight: CGFloat = active
-                    ? max(3.5, 3.5 + clamped * 14.5 * weight)
-                    : 3.5
+                    ? max(3.0, 3.0 + raw * 15.5 * weights[index])
+                    : 3.0
                 Capsule(style: .continuous)
-                    .fill(active && clamped > 0.04 ? accent : idle)
-                    .frame(width: 2.6, height: barHeight)
-                    .animation(.interpolatingSpring(stiffness: 340, damping: 24), value: clamped)
+                    .fill(active && raw > 0.04 ? barColors[index] : idleColor)
+                    .frame(width: 2.4, height: barHeight)
+                    .animation(.easeOut(duration: 0.08), value: raw)
             }
         }
-        .frame(height: 18)
+        .frame(height: 19)
     }
 }
 
 struct CapsuleHUDView: View {
     @ObservedObject var model: AppModel
-    @Environment(\.colorScheme) private var colorScheme
 
-    private var theme: ThaiFlowFloatingPalette {
-        ThaiFlowFloatingPalette(colorScheme: colorScheme)
-    }
+    private let capsuleGradient = LinearGradient(
+        colors: [
+            Color(red: 22 / 255, green: 23 / 255, blue: 27 / 255).opacity(0.96),
+            Color(red: 12 / 255, green: 13 / 255, blue: 16 / 255).opacity(0.96)
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+    private let textPrimary = Color(red: 242 / 255, green: 243 / 255, blue: 246 / 255)
+    private let coralRecordDot = Color(red: 235 / 255, green: 78 / 255, blue: 66 / 255)
+    private let warningColor = Color(red: 245 / 255, green: 166 / 255, blue: 35 / 255)
 
     var body: some View {
         HStack(spacing: 9) {
@@ -1401,87 +1398,58 @@ struct CapsuleHUDView: View {
             case .finishing:
                 ProgressView()
                     .controlSize(.mini)
+                    .colorScheme(.dark)
                     .frame(width: 12, height: 12)
                 Text(model.refiningStage.isEmpty ? "整理中" : model.refiningStage)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(theme.text)
+                    .foregroundStyle(textPrimary)
                     .lineLimit(1)
 
             case .failed:
                 Image(systemName: "exclamationmark.circle")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(theme.danger)
+                    .foregroundStyle(warningColor)
                 Text(model.status.isEmpty ? "录音未完成" : model.status)
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(theme.text)
+                    .foregroundStyle(textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
             case .listening:
                 Circle()
-                    .fill(theme.danger)
-                    .frame(width: 6, height: 6)
-                    .opacity(0.65 + Double(min(1, model.level)) * 0.35)
-                AcousticBarMeter(
-                    level: model.level,
-                    active: true,
-                    accent: theme.accent,
-                    idle: theme.barIdle
-                )
+                    .fill(coralRecordDot)
+                    .frame(width: 5.5, height: 5.5)
+                    .opacity(0.55 + Double(min(1, model.level)) * 0.45)
+                AcousticBarMeter(bands: model.waveformLevels, active: true)
 
             default:
-                AcousticBarMeter(
-                    level: 0,
-                    active: false,
-                    accent: theme.accent,
-                    idle: theme.barIdle
-                )
+                AcousticBarMeter(bands: [], active: false)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 15)
         .frame(height: 34)
-        .background {
-            ZStack {
-                Capsule(style: .continuous)
-                    .fill(.regularMaterial)
-                Capsule(style: .continuous)
-                    .fill(theme.surface.opacity(theme.isDark ? 0.78 : 0.86))
-                Capsule(style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: theme.isDark
-                                ? [Color.white.opacity(0.07), Color.white.opacity(0.01)]
-                                : [Color.white.opacity(0.88), Color(red: 245 / 255, green: 247 / 255, blue: 251 / 255).opacity(0.72)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-            }
-        }
+        .background(
+            Capsule(style: .continuous)
+                .fill(capsuleGradient)
+        )
         .overlay(
             Capsule(style: .continuous)
                 .inset(by: 0.75)
                 .strokeBorder(
                     LinearGradient(
-                        colors: [
-                            Color.white.opacity(theme.isDark ? 0.16 : 0.72),
-                            Color.white.opacity(theme.isDark ? 0.02 : 0.14)
-                        ],
+                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.03)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.85
+                    lineWidth: 0.75
                 )
         )
         .overlay(
             Capsule(style: .continuous)
-                .strokeBorder(
-                    theme.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-                    lineWidth: 0.85
-                )
+                .strokeBorder(Color.black.opacity(0.55), lineWidth: 0.5)
         )
-        .shadow(color: Color.black.opacity(theme.isDark ? 0.38 : 0.12), radius: 10, x: 0, y: 4)
-        .shadow(color: Color.black.opacity(theme.isDark ? 0.20 : 0.05), radius: 2.5, x: 0, y: 1)
+        .shadow(color: Color.black.opacity(0.42), radius: 12, x: 0, y: 5)
+        .shadow(color: Color.black.opacity(0.24), radius: 2.5, x: 0, y: 1)
         .fixedSize()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

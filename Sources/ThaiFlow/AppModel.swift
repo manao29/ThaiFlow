@@ -28,6 +28,7 @@ final class AppModel: ObservableObject {
     private let corrector = TextCorrector()
     @Published var status = "准备就绪，按住快捷键即可说泰语"
     @Published var level: Float = 0
+    @Published var waveformLevels: [Float] = Array(repeating: 0, count: 11)
     @Published var elapsed = 0.0
     @Published var shortcutWorking = false
     @Published var destination = "实时转写预览"
@@ -101,10 +102,14 @@ final class AppModel: ObservableObject {
         speech.onLevel = { [weak self] value in
             guard let self, self.phase == .listening else { return }
             self.level = value
-            if value > 0.15 {
+            if value > 0.12 {
                 self.lastVoice = Date()
                 self.heardVoice = true
             }
+        }
+        speech.onBands = { [weak self] bands in
+            guard let self, self.phase == .listening, bands.count >= 5 else { return }
+            self.updateWaveform(fromBands: bands)
         }
         speech.onResult = { [weak self] text, final in
             self?.receive(text, final: final)
@@ -361,6 +366,7 @@ final class AppModel: ObservableObject {
         originalTranscript = ""
         correctionNotice = ""
         level = 0
+        waveformLevels = Array(repeating: 0, count: 11)
         elapsed = 0
         began = Date()
         lastVoice = began
@@ -389,6 +395,7 @@ final class AppModel: ObservableObject {
         status = "正在聆听泰语…"
         elapsed = 0
         level = 0
+        waveformLevels = Array(repeating: 0, count: 11)
         began = Date()
         lastVoice = began
         heardVoice = false
@@ -426,6 +433,7 @@ final class AppModel: ObservableObject {
         timer?.invalidate()
         timer = nil
         level = 0
+        waveformLevels = Array(repeating: 0, count: 11)
         speech.endAudio()
         
         let token = session.id
@@ -469,6 +477,7 @@ final class AppModel: ObservableObject {
         timer = nil
         speech.cancel()
         level = 0
+        waveformLevels = Array(repeating: 0, count: 11)
 
         if settings.punctuation || settings.removeFillers {
             transcript = ThaiTextFormatter.format(
@@ -638,6 +647,7 @@ final class AppModel: ObservableObject {
         timer = nil
         speech.cancel()
         level = 0
+        waveformLevels = Array(repeating: 0, count: 11)
         imeTarget?.clearMarkedText()
         session.fail()
         phase = .failed
@@ -680,6 +690,7 @@ final class AppModel: ObservableObject {
         target = nil
         imeTarget = nil
         level = 0
+        waveformLevels = Array(repeating: 0, count: 11)
         elapsed = 0
         status = "已取消本次录音"
         hideOverlay?()
@@ -697,6 +708,33 @@ final class AppModel: ObservableObject {
         status = "已复制泰语文字到剪贴板"
     }
     
+    private func updateWaveform(fromBands bands: [Float]) {
+        var next = waveformLevels
+        if next.count != 11 {
+            next = Array(repeating: 0, count: 11)
+        }
+        // Shift outward from center (index 5) so spoken syllables ripple across the capsule
+        let prev = next
+        let centerRaw = bands[2]
+        let centerTarget: Float = centerRaw < 0.03 ? 0 : centerRaw
+        next[5] = prev[5] + (centerTarget - prev[5]) * (centerTarget > prev[5] ? 0.68 : 0.34)
+
+        let offsets: [(idx: Int, src: Int, band: Int)] = [
+            (4, 5, 1), (6, 5, 3),
+            (3, 4, 0), (7, 6, 4),
+            (2, 3, 1), (8, 7, 3),
+            (1, 2, 0), (9, 8, 4),
+            (0, 1, 2), (10, 9, 2)
+        ]
+        for item in offsets {
+            let energy = bands[item.band]
+            let target = energy < 0.03 ? prev[item.src] * 0.65 : (prev[item.src] * 0.55 + energy * 0.45)
+            let rate: Float = target > prev[item.idx] ? 0.65 : 0.32
+            next[item.idx] = prev[item.idx] + (target - prev[item.idx]) * rate
+        }
+        waveformLevels = next
+    }
+
     func shutdown() {
         ClipboardBridge.shared.restore()
         cancel()

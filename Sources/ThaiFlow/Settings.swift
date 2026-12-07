@@ -31,6 +31,7 @@ final class Settings: ObservableObject {
     @Published var correctionModel: String { didSet { defaults.set(correctionModel, forKey: "correctionModel") } }
     @Published var whisperEnabled: Bool { didSet { defaults.set(whisperEnabled, forKey: "whisperEnabled") } }
     @Published var whisperModel: String { didSet { defaults.set(whisperModel, forKey: "whisperModel") } }
+    @Published var keyboardPrediction: Bool { didSet { defaults.set(keyboardPrediction, forKey: "keyboardPrediction") } }
     @Published var correctionKey = CorrectionKeychain.read()
     @Published var keyStatus = ""
     @Published var connectionTestStatus = ""
@@ -100,7 +101,8 @@ final class Settings: ObservableObject {
             "showMenuBarIcon": false,
             "aiPreset": AIProviderPreset.doubao.rawValue,
             "whisperEnabled": false,
-            "whisperModel": ""
+            "whisperModel": "",
+            "keyboardPrediction": true
         ])
         if defaults.object(forKey: "enabled") == nil {
             enabled = true
@@ -135,6 +137,7 @@ final class Settings: ObservableObject {
         correctionModel = defaults.string(forKey: "correctionModel") ?? ""
         whisperEnabled = defaults.bool(forKey: "whisperEnabled")
         whisperModel = defaults.string(forKey: "whisperModel") ?? ""
+        keyboardPrediction = defaults.object(forKey: "keyboardPrediction") == nil ? true : defaults.bool(forKey: "keyboardPrediction")
     }
 
     func applyAppearance() {

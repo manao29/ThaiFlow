@@ -25,6 +25,7 @@ final class Settings {
     @Published var correctionKey = ""
     @Published var whisperEnabled = false
     @Published var whisperModel = ""
+    @Published var keyboardPrediction = true
     @Published var connectionTestStatus = ""
     @Published var isTestingConnection = false
     var correctionConfiguration: CorrectionConfiguration { CorrectionConfiguration() }
@@ -70,7 +71,7 @@ final class HotkeyMonitor {
 final class SpeechEngine {
     static var latest: SpeechEngine!
     var starts = 0; var cancellations = 0; var ends = 0
-    var onLevel: ((Float) -> Void)?; var onResult: ((String, Bool) -> Void)?; var onError: ((String) -> Void)?
+    var onLevel: ((Float) -> Void)?; var onBands: (([Float]) -> Void)?; var onResult: ((String, Bool) -> Void)?; var onError: ((String) -> Void)?
     init() { Self.latest = self }
     func start(settings: Settings) { starts += 1 }
     func cancel() { cancellations += 1 }

@@ -25,3 +25,7 @@ mkdir -p .build-direct/correction-tests
 cp scripts/test-correction.swift .build-direct/correction-tests/main.swift
 swiftc -swift-version 5 Sources/ThaiFlow/TextCorrection.swift .build-direct/correction-tests/main.swift -o .build-direct/correction-tests/run
 .build-direct/correction-tests/run
+mkdir -p .build-direct/keyboard-tests
+cp scripts/test-keyboard.swift .build-direct/keyboard-tests/main.swift
+swiftc -swift-version 5 Sources/ThaiFlow/ThaiKeyboard.swift Sources/ThaiFlow/ThaiPredictor.swift .build-direct/keyboard-tests/main.swift -o .build-direct/keyboard-tests/run
+.build-direct/keyboard-tests/run

@@ -8,6 +8,7 @@ final class SpeechEngine {
     var onResult: ((String, Bool) -> Void)?
     var onError: ((String) -> Void)?
     var onLevel: ((Float) -> Void)?
+    var onBands: (([Float]) -> Void)?
     
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "th-TH"))
     private var engine: AVAudioEngine?
@@ -184,13 +185,43 @@ final class SpeechEngine {
 
                 bufferCounter += 1
                 guard bufferCounter % 2 == 0, let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+                let count = Int(buffer.frameLength)
                 var sum: Float = 0
-                for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
-                let rms = sqrt(sum / Float(buffer.frameLength))
-                let level = max(0, min(1, (20 * log10(max(rms, 0.00001)) + 55) / 55))
+                for i in 0..<count { sum += samples[i] * samples[i] }
+                let rms = sqrt(sum / Float(count))
+                let db = 20 * log10(max(rms, 0.00001))
+                let norm = max(0, min(1, (db + 46) / 34))
+                let level = pow(norm, 0.78)
+
+                // Compute 5 real sub-frame energies + consonant transient contrast for organic speech waveform
+                let sliceCount = 5
+                let step = max(1, count / sliceCount)
+                var bands = [Float](repeating: 0, count: sliceCount)
+                for b in 0..<sliceCount {
+                    let start = b * step
+                    let end = (b == sliceCount - 1) ? count : min(count, start + step)
+                    guard end > start else { continue }
+                    var sSum: Float = 0
+                    var diffSum: Float = 0
+                    var prev = samples[start]
+                    for i in start..<end {
+                        let v = samples[i]
+                        sSum += v * v
+                        diffSum += abs(v - prev)
+                        prev = v
+                    }
+                    let sliceLen = Float(end - start)
+                    let sRMS = sqrt(sSum / sliceLen)
+                    let sDB = 20 * log10(max(sRMS, 0.00001))
+                    let sNorm = max(0, min(1, (sDB + 46) / 34))
+                    let transient = min(0.18, (diffSum / sliceLen) * 1.4)
+                    bands[b] = min(1, pow(sNorm, 0.76) + (sNorm > 0.05 ? transient : 0))
+                }
+
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == token else { return }
                     self.onLevel?(level)
+                    self.onBands?(bands)
                 }
             }
             self.tapped = true
